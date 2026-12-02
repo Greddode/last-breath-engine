@@ -189,6 +189,20 @@ void Terrain_Free(Terrain *t) {
     free(t);
 }
 
+Terrain *Terrain_Clone(const Terrain *t) {
+    Terrain *c = Terrain_Create(t->cells, t->spacing);
+    if (!c) return NULL;
+    size_t count = (size_t)t->n * t->n;
+    memcpy(c->h, t->h, count * sizeof *t->h);
+    memcpy(c->splat, t->splat, count * sizeof *t->splat);
+    memcpy(c->layer_tex, t->layer_tex, sizeof c->layer_tex);
+    memcpy(c->layer_tint, t->layer_tint, sizeof c->layer_tint);
+    memcpy(c->layer_tiling, t->layer_tiling, sizeof c->layer_tiling);
+    c->min_h = t->min_h;
+    c->max_h = t->max_h;
+    return c;
+}
+
 int     Terrain_Cells(const Terrain *t)   { return t->cells; }
 float   Terrain_Spacing(const Terrain *t) { return t->spacing; }
 float   Terrain_Size(const Terrain *t)    { return t->cells * t->spacing; }

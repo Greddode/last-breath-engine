@@ -38,6 +38,7 @@ typedef struct Terrain Terrain;          // opaque: the engine owns it
 // 'cells' is rounded up to a multiple of TERRAIN_TILE and kept within the limits above.
 Terrain *Terrain_Create(int cells, float spacing);
 void     Terrain_Free(Terrain *t);
+Terrain *Terrain_Clone(const Terrain *t);       // heights, splat and layer settings (not meshes)
 
 int      Terrain_Cells(const Terrain *t);
 float    Terrain_Spacing(const Terrain *t);

@@ -38,6 +38,11 @@ bool        Project_Find(Project *p, const char *start_folder);  // start_folder
 bool        Project_Save(Project *p);                            // writes project.json
 void        Project_Close(Project *p);
 
+// Any other top-level text setting in project.json ("game_module", say). Get returns the
+// fallback if it is missing or not text; Set adds or replaces it (written by Project_Save).
+const char *Project_GetString(const Project *p, const char *key, const char *fallback);
+void        Project_SetString(Project *p, const char *key, const char *value);
+
 // root + "/" + relative. The answer lives in a small rotating buffer: copy it if you keep it.
 const char *Project_Path(const Project *p, const char *relative);
 

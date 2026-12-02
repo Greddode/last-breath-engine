@@ -131,3 +131,12 @@ void Project_Close(Project *p) {
     cJSON_Delete(p->doc);
     memset(p, 0, sizeof *p);
 }
+
+const char *Project_GetString(const Project *p, const char *key, const char *fallback) {
+    return p->doc ? json_str(p->doc, key, fallback) : fallback;
+}
+
+void Project_SetString(Project *p, const char *key, const char *value) {
+    if (!p->doc) p->doc = cJSON_CreateObject();
+    if (p->doc) json_set_str(p->doc, key, value ? value : "");
+}
