@@ -15,6 +15,8 @@ static float yaw = -2.35f, pitch = -0.45f, speed = 30.0f;
 static RenderTexture2D rt;
 static Rectangle rect;              // where the view is on screen this frame
 static bool has_rect, hovered, flying, panning;
+static Vector2 grab_pos;           // where the cursor was when flying began: put back after
+static int  settle;                 // frames to ignore the mouse after capturing it (its first move is a jump)
 
 static const Color SKY = { 150, 182, 214, 255 };
 
@@ -72,10 +74,11 @@ void Viewport_Frame(Terrain *t) {
     float dt = GetFrameTime();
 
     // Look and fly
-    if (!flying && hovered && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) { flying = true; DisableCursor(); }
-    if (flying && !IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) { flying = false; EnableCursor(); }
+    if (!flying && hovered && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) { flying = true; settle = 3; grab_pos = m; DisableCursor(); }
+    if (flying && !IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) { flying = false; EnableCursor(); SetMousePosition((int)grab_pos.x, (int)grab_pos.y); }
     if (flying) {
         Vector2 d = GetMouseDelta();
+        if (settle > 0) { settle--; d = (Vector2){ 0, 0 }; }
         yaw += d.x * 0.0035f;
         pitch = Clamp(pitch - d.y * 0.0035f, -1.55f, 1.55f);
         float wheel = GetMouseWheelMove();
