@@ -1,0 +1,9 @@
+build/
+build-*/
+compile_commands.json
+screenshots/
+screenshot*.png
+saves/
+dist/
+log.txt
+settings.cfg
