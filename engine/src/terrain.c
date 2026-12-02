@@ -2,9 +2,12 @@
 #include "engine/bytes.h"
 #include "engine/log.h"
 #include "engine/noise.h"
+#include "cJSON.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include <math.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -708,19 +711,310 @@ Terrain *Terrain_Read(const SaveFile *sf) {
     return t;
 }
 
-bool Terrain_Save(const Terrain *t, const char *path) {
-    SaveFile *sf = SaveFile_Create();
-    if (!sf) return false;
-    bool ok = Terrain_Write(t, sf) && SaveFile_Write(sf, path);
-    SaveFile_Free(sf);
-    if (!ok) Log_Error("Terrain: could not save %s", path);
+// ---------- Terrain files: JSON plus raw sidecars ----------
+//
+// Terrain_Save writes "<name>.terrain" as JSON (see terrain.h) and the two big arrays
+// next to it as raw files. Terrain_Load also still reads the old binary section files.
+
+#define JSON_FORMAT     2
+#define JSON_MAX_BYTES  (1 << 20)            // the description is tiny; refuse anything huge
+#define PATH_MAX_LEN    1024
+
+// The folder part of 'path' (with its trailing slash), or "" when there is none.
+static void path_dir(const char *path, char *out, size_t cap) {
+    const char *slash = NULL;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') slash = p;
+    size_t len = slash ? (size_t)(slash - path) + 1 : 0;
+    if (len >= cap) len = 0;
+    memcpy(out, path, len);
+    out[len] = '\0';
+}
+
+// The file name of 'path' without its last extension: "a/main.terrain" -> "main".
+static void path_stem(const char *path, char *out, size_t cap) {
+    const char *name = path;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') name = p + 1;
+    const char *dot = strrchr(name, '.');
+    size_t len = (dot && dot != name) ? (size_t)(dot - name) : strlen(name);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, name, len);
+    out[len] = '\0';
+}
+
+// A sidecar name must be a plain file name in the JSON file's folder.
+static bool sidecar_name_ok(const char *name) {
+    if (!name || !name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
+    if (strlen(name) > 255) return false;
+    for (const char *p = name; *p; p++) if (*p == '/' || *p == '\\' || *p == ':') return false;
+    return true;
+}
+
+// Write 'len' bytes to "<path>.tmp", then put it in place of 'path'.
+static bool write_file_replace(const char *path, const void *data, size_t len) {
+    char tmp[PATH_MAX_LEN + 8];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return false;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { Log_Error("Terrain: cannot write %s", tmp); return false; }
+    bool ok = fwrite(data, 1, len, f) == len;
+    ok = (fclose(f) == 0) && ok;
+    if (!ok) { Log_Error("Terrain: writing %s failed (disk full?)", tmp); remove(tmp); return false; }
+    if (rename(tmp, path) != 0) {
+        remove(path);                         // Windows: rename() will not replace a file
+        if (rename(tmp, path) != 0) {
+            Log_Error("Terrain: could not rename %s", tmp);
+            remove(tmp);
+            return false;
+        }
+    }
+    return true;
+}
+
+// Read a whole file of exactly 'expect' bytes into 'out'. False (with a message) otherwise.
+static bool read_file_exact(const char *path, void *out, size_t expect) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { Log_Error("Terrain: missing data file %s", path); return false; }
+    bool ok = false;
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    if (size < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        Log_Error("Terrain: cannot read %s", path);
+    } else if ((unsigned long)size != expect) {
+        Log_Error("Terrain: %s is %ld bytes, expected %zu", path, size, expect);
+    } else if (fread(out, 1, expect, f) != expect) {
+        Log_Error("Terrain: cannot read %s", path);
+    } else {
+        ok = true;
+    }
+    fclose(f);
     return ok;
 }
 
-Terrain *Terrain_Load(const char *path) {
+static cJSON *color_json(Color c) {
+    const int v[4] = { c.r, c.g, c.b, c.a };
+    return cJSON_CreateIntArray(v, 4);
+}
+
+static bool terrain_save_json(const Terrain *t, const char *path) {
+    char dir[PATH_MAX_LEN], stem[256], hname[300], sname[300], hpath[PATH_MAX_LEN + 300], spath[PATH_MAX_LEN + 300];
+    if (strlen(path) >= PATH_MAX_LEN) { Log_Error("Terrain: path too long: %s", path); return false; }
+    path_dir(path, dir, sizeof dir);
+    path_stem(path, stem, sizeof stem);
+    snprintf(hname, sizeof hname, "%s.heights.raw", stem);
+    snprintf(sname, sizeof sname, "%s.splat.raw", stem);
+    snprintf(hpath, sizeof hpath, "%s%s", dir, hname);
+    snprintf(spath, sizeof spath, "%s%s", dir, sname);
+
+    // Sidecars first: the JSON only points at them once they are complete.
+    size_t count = (size_t)t->n * t->n;
+    uint8_t *buf = malloc(count * 4);
+    if (!buf) return false;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t u; memcpy(&u, &t->h[i], 4);
+        buf[i * 4 + 0] = (uint8_t)(u);
+        buf[i * 4 + 1] = (uint8_t)(u >> 8);
+        buf[i * 4 + 2] = (uint8_t)(u >> 16);
+        buf[i * 4 + 3] = (uint8_t)(u >> 24);
+    }
+    bool ok = write_file_replace(hpath, buf, count * 4);
+    free(buf);
+    if (!ok) return false;
+    if (!write_file_replace(spath, t->splat, count * sizeof *t->splat)) return false;
+
+    cJSON *doc = cJSON_CreateObject();
+    if (!doc) return false;
+    cJSON_AddNumberToObject(doc, "format", JSON_FORMAT);
+    cJSON_AddNumberToObject(doc, "cells", t->cells);
+    cJSON_AddNumberToObject(doc, "spacing", t->spacing);
+    cJSON *layers = cJSON_AddArrayToObject(doc, "layers");
+    for (int i = 0; layers && i < TERRAIN_LAYERS; i++) {
+        cJSON *l = cJSON_CreateObject();
+        if (!l) break;
+        cJSON_AddItemToObject(l, "tint", color_json(t->layer_tint[i]));
+        cJSON_AddNumberToObject(l, "tiling", t->layer_tiling[i]);
+        cJSON_AddItemToArray(layers, l);
+    }
+    cJSON_AddStringToObject(doc, "heights", hname);
+    cJSON_AddStringToObject(doc, "heights_type", "f32le");
+    cJSON_AddStringToObject(doc, "splat", sname);
+    cJSON_AddStringToObject(doc, "splat_type", "rgba8");
+    char *text = cJSON_Print(doc);
+    cJSON_Delete(doc);
+    if (!text) return false;
+    ok = write_file_replace(path, text, strlen(text));
+    cJSON_free(text);
+    return ok;
+}
+
+// Reads a JSON number that must be a whole number in [lo, hi].
+static bool json_int(const cJSON *doc, const char *key, int lo, int hi, int *out) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, key);
+    if (!cJSON_IsNumber(v) || !isfinite(v->valuedouble) || v->valuedouble != floor(v->valuedouble) ||
+        v->valuedouble < lo || v->valuedouble > hi) return false;
+    *out = (int)v->valuedouble;
+    return true;
+}
+
+static bool json_layers(Terrain *t, const cJSON *layers, const char *path) {
+    if (!layers) return true;                       // optional: defaults stay
+    if (!cJSON_IsArray(layers) || cJSON_GetArraySize(layers) > TERRAIN_LAYERS) {
+        Log_Error("Terrain: %s: \"layers\" must be an array of at most %d layers", path, TERRAIN_LAYERS);
+        return false;
+    }
+    int i = 0;
+    const cJSON *l;
+    cJSON_ArrayForEach(l, layers) {
+        const cJSON *tint = cJSON_GetObjectItemCaseSensitive(l, "tint");
+        const cJSON *tiling = cJSON_GetObjectItemCaseSensitive(l, "tiling");
+        if (!cJSON_IsObject(l) || !cJSON_IsArray(tint) || cJSON_GetArraySize(tint) != 4 ||
+            !cJSON_IsNumber(tiling) || !isfinite(tiling->valuedouble) || !(tiling->valuedouble > 0.0) ||
+            tiling->valuedouble > 1e6) {
+            Log_Error("Terrain: %s: layer %d needs \"tint\":[r,g,b,a] and a positive \"tiling\"", path, i);
+            return false;
+        }
+        unsigned char c[4];
+        for (int k = 0; k < 4; k++) {
+            const cJSON *v = cJSON_GetArrayItem(tint, k);
+            if (!cJSON_IsNumber(v) || !(v->valuedouble >= 0.0 && v->valuedouble <= 255.0) ||
+                v->valuedouble != floor(v->valuedouble)) {
+                Log_Error("Terrain: %s: layer %d tint values must be whole numbers 0..255", path, i);
+                return false;
+            }
+            c[k] = (unsigned char)v->valuedouble;
+        }
+        t->layer_tint[i] = (Color){ c[0], c[1], c[2], c[3] };
+        t->layer_tiling[i] = (float)tiling->valuedouble;
+        i++;
+    }
+    return true;
+}
+
+static const char *json_sidecar(const cJSON *doc, const char *key, const char *type_key,
+                                const char *type, const char *path) {
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(doc, key);
+    if (!cJSON_IsString(name) || !sidecar_name_ok(name->valuestring)) {
+        Log_Error("Terrain: %s: \"%s\" must be a file name next to it", path, key);
+        return NULL;
+    }
+    const cJSON *ty = cJSON_GetObjectItemCaseSensitive(doc, type_key);
+    if (ty && !(cJSON_IsString(ty) && strcmp(ty->valuestring, type) == 0)) {
+        Log_Error("Terrain: %s: \"%s\" must be \"%s\"", path, type_key, type);
+        return NULL;
+    }
+    return name->valuestring;
+}
+
+static Terrain *terrain_load_json(const char *text, const char *path) {
+    cJSON *doc = cJSON_Parse(text);
+    if (!cJSON_IsObject(doc)) {
+        Log_Error("Terrain: %s is not valid JSON", path);
+        cJSON_Delete(doc);
+        return NULL;
+    }
+    Terrain *t = NULL;
+    uint8_t *buf = NULL;
+    int format, cells;
+    const cJSON *sp = cJSON_GetObjectItemCaseSensitive(doc, "spacing");
+    if (!json_int(doc, "format", 0, 1 << 30, &format)) {
+        Log_Error("Terrain: %s: \"format\" must be a whole number", path); goto fail;
+    }
+    if (format != JSON_FORMAT) {
+        Log_Error("Terrain: %s: format %d is not supported (this engine reads %d)", path, format, JSON_FORMAT);
+        goto fail;
+    }
+    if (!json_int(doc, "cells", TERRAIN_MIN_CELLS, TERRAIN_MAX_CELLS, &cells) || cells % TERRAIN_TILE != 0) {
+        Log_Error("Terrain: %s: \"cells\" must be a multiple of %d from %d to %d",
+                  path, TERRAIN_TILE, TERRAIN_MIN_CELLS, TERRAIN_MAX_CELLS);
+        goto fail;
+    }
+    if (!cJSON_IsNumber(sp) || !isfinite(sp->valuedouble) || !(sp->valuedouble > 0.05) || sp->valuedouble > 1e4) {
+        Log_Error("Terrain: %s: \"spacing\" must be a number above 0.05", path);
+        goto fail;
+    }
+    const char *hname = json_sidecar(doc, "heights", "heights_type", "f32le", path);
+    const char *sname = json_sidecar(doc, "splat", "splat_type", "rgba8", path);
+    if (!hname || !sname) goto fail;
+
+    t = Terrain_Create(cells, (float)sp->valuedouble);
+    if (!t) { Log_Error("Terrain: out of memory loading %s", path); goto fail; }
+    if (!json_layers(t, cJSON_GetObjectItemCaseSensitive(doc, "layers"), path)) goto fail;
+
+    char dir[PATH_MAX_LEN], side[PATH_MAX_LEN + 300];
+    path_dir(path, dir, sizeof dir);
+    size_t count = (size_t)t->n * t->n;
+
+    snprintf(side, sizeof side, "%s%s", dir, hname);
+    buf = malloc(count * 4);
+    if (!buf || !read_file_exact(side, buf, count * 4)) goto fail;
+    t->min_h = 1e30f; t->max_h = -1e30f;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t u = (uint32_t)buf[i * 4] | (uint32_t)buf[i * 4 + 1] << 8 |
+                     (uint32_t)buf[i * 4 + 2] << 16 | (uint32_t)buf[i * 4 + 3] << 24;
+        float h; memcpy(&h, &u, 4);
+        if (!isfinite(h)) {
+            Log_Error("Terrain: %s holds a bad height at sample %zu", side, i);
+            goto fail;
+        }
+        t->h[i] = h;
+        if (h < t->min_h) t->min_h = h;
+        if (h > t->max_h) t->max_h = h;
+    }
+
+    snprintf(side, sizeof side, "%s%s", dir, sname);
+    if (!read_file_exact(side, t->splat, count * sizeof *t->splat)) goto fail;
+
+    free(buf);
+    cJSON_Delete(doc);
+    return t;
+fail:
+    free(buf);
+    Terrain_Free(t);
+    cJSON_Delete(doc);
+    return NULL;
+}
+
+bool Terrain_Save(const Terrain *t, const char *path) {
+    bool ok = t && path && terrain_save_json(t, path);
+    if (!ok) Log_Error("Terrain: could not save %s", path ? path : "(null)");
+    return ok;
+}
+
+// The old binary format: a SaveFile with the TRRN/TSPL/TLAY sections.
+static Terrain *terrain_load_binary(const char *path) {
     SaveFile *sf = SaveFile_Load(path);
-    if (!sf) return NULL;
+    if (!sf) { Log_Error("Terrain: %s is neither a terrain JSON file nor a save file", path); return NULL; }
     Terrain *t = Terrain_Read(sf);
     SaveFile_Free(sf);
+    return t;
+}
+
+Terrain *Terrain_Load(const char *path) {
+    if (!path) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) { Log_Error("Terrain: cannot open %s", path); return NULL; }
+    // JSON when the first non-space character (after an optional UTF-8 mark) is '{'.
+    int c = fgetc(f);
+    if (c == 0xEF && fgetc(f) == 0xBB && fgetc(f) == 0xBF) c = fgetc(f);
+    while (c == ' ' || c == '\t' || c == '\r' || c == '\n') c = fgetc(f);
+    if (c != '{') { fclose(f); return terrain_load_binary(path); }
+
+    char *text = NULL;
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    if (size < 0 || size > JSON_MAX_BYTES || fseek(f, 0, SEEK_SET) != 0) {
+        Log_Error("Terrain: %s is unreadable or too big for a terrain description", path);
+        fclose(f);
+        return NULL;
+    }
+    text = malloc((size_t)size + 1);
+    if (!text || fread(text, 1, (size_t)size, f) != (size_t)size) {
+        Log_Error("Terrain: cannot read %s", path);
+        free(text);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    text[size] = '\0';
+    Terrain *t = terrain_load_json(text, path);
+    free(text);
     return t;
 }
