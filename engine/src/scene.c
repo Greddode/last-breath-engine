@@ -280,6 +280,7 @@ cJSON *Scene_ToJSON(const World *w, const Entity *roots, int root_count) {
     }
     SaveMap map = { list, count };
     ComponentId hid = World_FindComponent(w, "Hierarchy");
+    ComponentId wid = World_FindComponent(w, "WorldTransform");
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "format", SCENE_FORMAT);
@@ -292,7 +293,8 @@ cJSON *Scene_ToJSON(const World *w, const Entity *roots, int root_count) {
         int n = World_EntityComponents(w, list[i], ids, 64);
         if (n > 64) n = 64;
         for (int k = 0; k < n; k++) {
-            if (ids[k] == hid) continue;           // the tree is written as "parent" below
+            if (ids[k] == hid || ids[k] == wid) continue;   // the tree is written as "parent" below;
+                                                            // world transforms are worked out on load
             const TypeInfo *t = World_ComponentType(w, ids[k]);
             cJSON *jc = Reflect_ToJSON(t, World_GetRaw(w, list[i], ids[k]), to_file_id, &map);
             if (jc) cJSON_AddItemToObject(comps, t->name, jc);

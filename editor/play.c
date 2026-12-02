@@ -12,7 +12,7 @@
 // The project names its game library, the command that builds it and the folder its code
 // lives in (project.json: game_module, game_build, game_source). The editor:
 //   - loads the library when the project opens (if it has been built)
-//   - on Play (F5), runs the game in the viewport on a COPY of the terrain, so nothing the
+//   - on Play (F5), runs the game in the viewport on a COPY of the terrain and scene, so nothing the
 //     game does changes the level being edited; Stop throws the copy away
 //   - watches the code folder: a saved change starts a build in the background (if Auto
 //     rebuild is on), and a library file that changed is loaded again, keeping the running
@@ -67,7 +67,8 @@ static void quit_from_game(void) { quit_asked = true; }
 static void session_start(void) {
     if (!mod_loaded || !ed.terrain) return;
     host = (GameHost){ .api_version = GAME_API_VERSION, .in_editor = true, .project = &ed.project,
-                       .terrain = Terrain_Clone(ed.terrain), .world = World_Create(), .quit = quit_from_game };
+                       .terrain = Terrain_Clone(ed.terrain), .world = ed.world ? World_Clone(ed.world) : World_Create(),
+                       .quit = quit_from_game };
     state_size = mod.api->state_size;
     state = calloc(1, state_size);
     if (!host.terrain || !host.world || !state) {

@@ -8,7 +8,11 @@
 
 // The 3D view. Hold the right mouse button to look around and fly with W A S D (Q down,
 // E up, Shift faster, wheel changes the speed). Without it, the wheel moves forward and
-// back and the middle button pans. F frames the terrain.
+// back and the middle button pans. F frames the selection (or the terrain).
+//
+// Select tool: click picks an entity (Ctrl+click adds or removes), the handles move,
+// turn or scale it (W / E / R), Shift+click on the ground places a copy of the selected
+// entity there. Terrain tool: the brushes (terrain_tool.c).
 
 static Camera3D cam;
 static float yaw = -2.35f, pitch = -0.45f, speed = 30.0f;
@@ -50,6 +54,13 @@ bool    Viewport_Hovered(void) { return hovered; }
 bool    Viewport_Flying(void)  { return flying; }
 Vector3 Viewport_Eye(void)     { return cam.position; }
 
+Vector3 Viewport_PlacePoint(void) {
+    Ray ahead = { cam.position, forward() };
+    Vector3 hit;
+    if (ed.terrain && Terrain_Raycast(ed.terrain, ahead, 400.0f, &hit)) return hit;
+    return Vector3Add(cam.position, Vector3Scale(forward(), 10.0f));
+}
+
 Ray Viewport_MouseRay(void) {
     Vector2 m = GetMousePosition();
     return GetScreenToWorldRayEx((Vector2){ m.x - rect.x, m.y - rect.y }, cam, (int)rect.width, (int)rect.height);
@@ -73,12 +84,68 @@ void Viewport_Panel(Rectangle content, void *user) {
         return;                                  // the game draws its own information
     }
 
+    // Tools, top left
+    Rectangle tb = { content.x + 8, content.y + 8, 96, 30 };
+    bool sel = ed.tool == TOOL_SELECT;
+    GuiToggle(tb, "Select", &sel);
+    if (sel && ed.tool != TOOL_SELECT) { ed.tool = TOOL_SELECT; TerrainTool_ResetStroke(); }
+    tb.x += 100;
+    bool ter = ed.tool == TOOL_TERRAIN;
+    GuiToggle(tb, "Terrain", &ter);
+    if (ter && ed.tool != TOOL_TERRAIN) { ed.tool = TOOL_TERRAIN; TerrainTool_ResetStroke(); }
+    if (ed.tool == TOOL_SELECT) {
+        static const char *names[] = { "Move (W)", "Rotate (E)", "Scale (R)" };
+        tb.x += 116;
+        tb.width = 110;
+        for (int i = 0; i < 3; i++, tb.x += 114) {
+            bool on = Gizmo_Mode() == (GizmoMode)i;
+            GuiToggle(tb, names[i], &on);
+            if (on && Gizmo_Mode() != (GizmoMode)i) Gizmo_SetMode((GizmoMode)i);
+        }
+    }
+
     char info[160];
     snprintf(info, sizeof info, "%d FPS   %d tiles   fly speed %.0f m/s", GetFPS(), Terrain_TilesDrawn(), speed);
-    Ed_Text(info, content.x + 10, content.y + 8, (Color){ 20, 24, 30, 220 });
+    Ed_Text(info, content.x + 10, content.y + content.height - 28, (Color){ 20, 24, 30, 220 });
     if (!flying)
-        Ed_Text("Right mouse + WASD: fly    Wheel: move    Middle: pan    F: frame terrain",
-                content.x + 10, content.y + content.height - 28, (Color){ 20, 24, 30, 200 });
+        Ed_Text(ed.tool == TOOL_SELECT ? "Click: select   Shift+click: place a copy   Right mouse + WASD: fly   F: frame"
+                                       : "Left: brush   Right mouse + WASD: fly   Middle: pan   F: frame",
+                content.x + 10, content.y + content.height - 54, (Color){ 20, 24, 30, 200 });
+}
+
+static void select_tool(Terrain *t) {
+    bool usable = hovered && !flying && !panning;
+    if (usable && !Editor_TextEditing() && !IsKeyDown(KEY_LEFT_CONTROL)) {
+        if (IsKeyPressed(KEY_W)) Gizmo_SetMode(GIZMO_MOVE);
+        if (IsKeyPressed(KEY_E)) Gizmo_SetMode(GIZMO_ROTATE);
+        if (IsKeyPressed(KEY_R)) Gizmo_SetMode(GIZMO_SCALE);
+    }
+    Ray ray = Viewport_MouseRay();
+    if (Gizmo_Frame(cam, ray, usable)) return;          // the handles have the mouse
+    if (!usable || !IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return;
+    bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+    bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+    Vector3 ground;
+    if (shift && t && Terrain_Raycast(t, ray, 8000.0f, &ground)) {
+        // Place: a copy of the selected entity (or a new one) where the ground was clicked
+        if (Selection_Primary()) {
+            Entity src = Selection_Primary();
+            Selection_Set(src);
+            SceneEdit_DuplicateSelected();
+            if (Selection_Primary() && Selection_Primary() != src) {
+                CTransform *tr = World_GetRaw(ed.world, Selection_Primary(), ed.ids.transform);
+                CTransform before = tr ? *tr : (CTransform){ 0 };
+                Scene_SetWorldPosition(ed.world, Selection_Primary(), ground);
+                if (tr) History_Values(Selection_Primary(), ed.ids.transform, &before, tr, sizeof *tr);
+            }
+        } else {
+            SceneEdit_Create("Entity", ENTITY_NULL, ground, NULL);
+        }
+        return;
+    }
+    Entity e = Scene_Pick(ed.world, ed.models, ray, NULL);
+    if (ctrl) { if (e) Selection_Toggle(e); }
+    else Selection_Set(e);
 }
 
 void Viewport_Frame(Terrain *t) {
@@ -125,7 +192,12 @@ void Viewport_Frame(Terrain *t) {
         float k = speed * 0.004f;
         cam.position = Vector3Add(cam.position, Vector3Add(Vector3Scale(r, -d.x * k), Vector3Scale(u, d.y * k)));
     }
-    if (hovered && !flying && t && IsKeyPressed(KEY_F) && !Editor_TextEditing()) {
+    if (hovered && !flying && IsKeyPressed(KEY_F) && !Editor_TextEditing() && Selection_Primary() && ed.world) {
+        BoundingBox b = Scene_EntityBounds(ed.world, ed.models, Selection_Primary());
+        Vector3 c = Vector3Scale(Vector3Add(b.min, b.max), 0.5f);
+        float r = fmaxf(2.0f, Vector3Distance(b.min, b.max));
+        cam.position = Vector3Add(c, Vector3Scale(forward(), -r * 1.8f));
+    } else if (hovered && !flying && t && IsKeyPressed(KEY_F) && !Editor_TextEditing()) {
         Vector3 c = Terrain_Center(t);
         speed = fmaxf(30.0f, Terrain_Size(t) / 12.0f);
         Vector3 back = Vector3Scale(forward(), -Terrain_Size(t) * 0.8f);
@@ -133,6 +205,24 @@ void Viewport_Frame(Terrain *t) {
     }
     cam.target = Vector3Add(cam.position, forward());
     cam.fovy = 60;
+    if (ed.tool == TOOL_SELECT && ed.world) select_tool(t);
+}
+
+// The scene's models, a marker for each entity without one, and boxes round the selection
+static void draw_scene(void) {
+    Scene_Draw(ed.world, ed.models);
+    ComponentId ids[] = { ed.ids.world_transform };
+    for (Query q = World_Query(ed.world, ids, 1); Query_Next(&q);) {
+        CModel *m = World_GetRaw(ed.world, q.entity, ed.ids.model);
+        bool selected = Selection_Has(q.entity);
+        if (m && m->path[0] && !selected) continue;
+        BoundingBox b = Scene_EntityBounds(ed.world, ed.models, q.entity);
+        Color c = selected ? (q.entity == Selection_Primary() ? (Color){ 250, 220, 60, 255 } : (Color){ 250, 170, 60, 255 })
+                           : (Color){ 60, 70, 90, 200 };
+        DrawBoundingBox(b, c);
+        Entity parent = Scene_Parent(ed.world, q.entity);
+        if (selected && parent) DrawLine3D(Scene_WorldPosition(ed.world, q.entity), Scene_WorldPosition(ed.world, parent), c);
+    }
 }
 
 void Viewport_Render(Terrain *t) {
@@ -151,12 +241,11 @@ void Viewport_Render(Terrain *t) {
     }
     ClearBackground(SKY);
     BeginMode3D(cam);
-    if (t) {
-        Terrain_Draw(t, cam.position);
-        TerrainTool_Draw3D(t);
-    } else {
-        DrawGrid(40, 10.0f);
-    }
+    if (t) Terrain_Draw(t, cam.position);
+    else DrawGrid(40, 10.0f);
+    if (ed.world) draw_scene();
+    if (t && ed.tool == TOOL_TERRAIN) TerrainTool_Draw3D(t);
+    if (ed.tool == TOOL_SELECT) Gizmo_Draw3D(cam);
     EndMode3D();
     EndTextureMode();
 }

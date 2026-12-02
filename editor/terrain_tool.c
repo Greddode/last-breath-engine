@@ -46,10 +46,11 @@ bool TerrainTool_HandleKeys(void) {
     if (Editor_TextEditing() || Viewport_Flying() || Play_IsPlaying()) return false;
     bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     if (ctrl) return false;
+    if (ed.tool == TOOL_TERRAIN && IsKeyPressed(KEY_ESCAPE)) { TerrainTool_ResetStroke(); ed.tool = TOOL_SELECT; return true; }
     if (IsKeyPressed(KEY_LEFT_BRACKET))  { radius = fmaxf(1.0f, radius / 1.2f); return true; }
     if (IsKeyPressed(KEY_RIGHT_BRACKET)) { radius = fminf(200.0f, radius * 1.2f); return true; }
     for (int i = 0; i < TERRAIN_BRUSH_COUNT; i++)
-        if (IsKeyPressed(KEY_ONE + i)) { op = i; return true; }
+        if (IsKeyPressed(KEY_ONE + i)) { op = i; ed.tool = TOOL_TERRAIN; return true; }
     return false;
 }
 

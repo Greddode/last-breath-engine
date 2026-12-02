@@ -28,7 +28,7 @@ static int         shot_frame = 90;       // --screenshot-at
 static bool        play_on_open;          // --play
 static Config settings;
 static char   settings_path[PROJECT_PATH_MAX + 16];
-static int    panel_view, panel_tools, panel_terrain, panel_project, panel_log, panel_game;
+static int    panel_view, panel_scene, panel_inspect, panel_tools, panel_terrain, panel_project, panel_log, panel_game;
 
 // ---------- Settings (recent projects, panel layout) ----------
 
@@ -100,6 +100,12 @@ static bool load_project_terrain(void) {
     return true;
 }
 
+static void open_scene(void) {
+    ed.models = ModelCache_Create(ed.project.root, true);
+    SceneEdit_Open();
+    ed.tool = TOOL_SELECT;
+}
+
 bool Editor_OpenProject(const char *folder) {
     Editor_CloseProject();
     if (!Project_Open(&ed.project, folder)) {
@@ -109,6 +115,7 @@ bool Editor_OpenProject(const char *folder) {
     ed.has_project = true;
     ed.dirty = false;
     if (!load_project_terrain()) { Editor_CloseProject(); return false; }
+    open_scene();
     recent_add(ed.project.root);
     Play_ProjectOpened();
     return true;
@@ -120,6 +127,7 @@ bool Editor_CreateProject(const char *folder, const char *name) {
     ed.has_project = true;
     ed.dirty = false;
     load_project_terrain();
+    open_scene();
     recent_add(ed.project.root);
     Play_ProjectOpened();
     return true;
@@ -128,6 +136,9 @@ bool Editor_CreateProject(const char *folder, const char *name) {
 void Editor_CloseProject(void) {
     Play_ProjectClosed();
     Editor_ReplaceTerrain(NULL);
+    SceneEdit_Close();
+    if (ed.models) ModelCache_Destroy(ed.models);
+    ed.models = NULL;
     if (ed.has_project) Project_Close(&ed.project);
     ed.has_project = false;
     ed.dirty = false;
@@ -141,6 +152,7 @@ bool Editor_Save(void) {
         SaveFile_MakeFolder(Project_Path(&ed.project, "terrain"));
         if (!Terrain_Save(ed.terrain, Project_Path(&ed.project, ed.project.main_terrain))) return false;
     }
+    if (!SceneEdit_Save()) return false;
     if (!Project_Save(&ed.project)) return false;
     ed.dirty = false;
     Log_Info("Saved %s", ed.project.name);
@@ -172,7 +184,7 @@ static void draw_modal(void) {
     Rectangle r = { (GetScreenWidth() - W) / 2, (GetScreenHeight() - H) / 2, W, H };
     GuiPanel(r, NULL);
     Ed_Text("Save changes before closing?", r.x + 20, r.y + 20, Ed_Color(TEXT_COLOR_FOCUSED));
-    Ed_Text("Unsaved terrain edits will be lost otherwise.", r.x + 20, r.y + 56, Ed_Color(TEXT_COLOR_DISABLED));
+    Ed_Text("Unsaved changes will be lost otherwise.", r.x + 20, r.y + 56, Ed_Color(TEXT_COLOR_DISABLED));
     Rectangle row = { r.x + 20, r.y + H - 52, W - 40, 32 };
     if (GuiButton(Col_Split(row, 3, 0, 10), "Save")) { if (Editor_Save()) run_pending(); else pending = PENDING_NONE; }
     if (GuiButton(Col_Split(row, 3, 1, 10), "Don't save")) { ed.dirty = false; run_pending(); }
@@ -303,6 +315,11 @@ static void shortcuts(void) {
     if (ctrl && IsKeyPressed(KEY_Z)) do_action(shift ? ACT_REDO : ACT_UNDO);
     if (ctrl && IsKeyPressed(KEY_Y)) do_action(ACT_REDO);
     TerrainTool_HandleKeys();
+    bool over_scene = Viewport_Hovered() || ScenePanel_Hovered();
+    if (over_scene && !Play_IsPlaying() && ed.tool == TOOL_SELECT) {
+        if (IsKeyPressed(KEY_DELETE)) SceneEdit_DeleteSelected();
+        if (ctrl && IsKeyPressed(KEY_D)) SceneEdit_DuplicateSelected();
+    }
 }
 
 // ---------- Start screen ----------
@@ -359,7 +376,9 @@ static void on_init(World *w) {
     Viewport_Init();
     TerrainTool_Init();
     panel_view    = Dock_Add("viewport", "Viewport", DOCK_CENTER, Viewport_Panel, NULL);
+    panel_scene   = Dock_Add("scene", "Scene", DOCK_LEFT, ScenePanel_Panel, NULL);
     panel_tools   = Dock_Add("terrain_tools", "Terrain Tools", DOCK_LEFT, TerrainTool_ToolsPanel, NULL);
+    panel_inspect = Dock_Add("inspector", "Inspector", DOCK_RIGHT, Inspector_Panel, NULL);
     panel_terrain = Dock_Add("terrain", "Terrain", DOCK_RIGHT, TerrainTool_TerrainPanel, NULL);
     panel_project = Dock_Add("project", "Project", DOCK_RIGHT, Panels_ProjectPanel, NULL);
     panel_log     = Dock_Add("log", "Log", DOCK_BOTTOM, Panels_LogPanel, NULL);
@@ -375,6 +394,7 @@ static void on_init(World *w) {
 static void on_update(World *w, float dt) {
     (void)w;
     Ed_FrameStart();
+    History_Frame();
     GuiUnlock();
     menu_input();
     shortcuts();
@@ -383,7 +403,10 @@ static void on_update(World *w, float dt) {
     if (ed.has_project) {
         Dock_Begin((Rectangle){ 0, MENU_H, (float)GetScreenWidth(), (float)(GetScreenHeight() - MENU_H - STATUS_H) });
         Viewport_Frame(ed.terrain);
-        TerrainTool_Frame(ed.terrain, dt);
+        SceneEdit_Frame();
+        if (ed.tool == TOOL_TERRAIN) TerrainTool_Frame(ed.terrain, dt);
+        static float reload_timer;
+        if ((reload_timer += dt) > 1.0f && ed.models) { reload_timer = 0; ModelCache_ReloadChanged(ed.models); }
         int vw, vh;
         Viewport_Size(&vw, &vh);
         Play_Frame(dt, vw, vh);
@@ -401,7 +424,8 @@ static void on_draw(World *w) {
         Dock_End();
         char status[200];
         snprintf(status, sizeof status, "%s%s    %s%s", Play_IsPlaying() ? "PLAYING    " : "", ed.dirty ? "Unsaved changes" : "All changes saved",
-                 History_CanUndo() ? "Ctrl+Z to undo" : "", History_CanRedo() ? "    Ctrl+Y to redo" : "");
+                 History_CanUndo() ? TextFormat("Ctrl+Z: undo %s", History_UndoLabel()) : "",
+                 History_CanRedo() ? TextFormat("    Ctrl+Y: redo %s", History_RedoLabel()) : "");
         GuiStatusBar((Rectangle){ 0, (float)(GetScreenHeight() - STATUS_H), (float)GetScreenWidth(), STATUS_H }, status);
     } else {
         start_screen();
