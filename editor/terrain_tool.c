@@ -43,7 +43,7 @@ static TerrainBrush brush(void) {
 }
 
 bool TerrainTool_HandleKeys(void) {
-    if (Editor_TextEditing() || Viewport_Flying()) return false;
+    if (Editor_TextEditing() || Viewport_Flying() || Play_IsPlaying()) return false;
     bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     if (ctrl) return false;
     if (IsKeyPressed(KEY_LEFT_BRACKET))  { radius = fmaxf(1.0f, radius / 1.2f); return true; }
@@ -55,7 +55,7 @@ bool TerrainTool_HandleKeys(void) {
 
 void TerrainTool_Frame(Terrain *t, float dt) {
     has_hit = false;
-    if (!t) return;
+    if (!t || Play_IsPlaying()) return;
     if (Viewport_Hovered() && !Viewport_Flying())
         has_hit = Terrain_Raycast(t, Viewport_MouseRay(), 8000.0f, &hit);
 

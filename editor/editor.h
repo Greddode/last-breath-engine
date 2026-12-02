@@ -13,6 +13,7 @@
 //   terrain_tool.c  sculpt and paint brushes, the Terrain and Terrain Tools panels
 //   panels.c        the Project and Log panels
 //   history.c       undo and redo
+//   play.c          Play mode, building the game, hot reload (game_module.c, build_runner.c)
 //   widgets.c       small layout and drawing helpers over raygui
 
 #define EDITOR_NAME          "Last Breath Editor"
@@ -46,6 +47,7 @@ bool Viewport_Hovered(void);                      // the mouse is over the 3D vi
 bool Viewport_Flying(void);                       // right mouse held: keys move the camera
 Ray  Viewport_MouseRay(void);
 Vector3 Viewport_Eye(void);
+void Viewport_Size(int *w, int *h);
 
 // ---------- terrain_tool.c ----------
 void TerrainTool_Init(void);
@@ -60,6 +62,16 @@ void TerrainTool_ResetStroke(void);
 void Panels_Init(void);
 void Panels_ProjectPanel(Rectangle content, void *user);
 void Panels_LogPanel(Rectangle content, void *user);
+
+// ---------- play.c ----------
+void Play_ProjectOpened(void);
+void Play_ProjectClosed(void);
+void Play_Shutdown(void);
+bool Play_IsPlaying(void);
+void Play_Toggle(void);
+void Play_Frame(float dt, int view_w, int view_h);   // builds, file watching, the game's update
+void Play_Draw(int view_w, int view_h);              // the game's frame (into the viewport)
+void Play_Panel(Rectangle content, void *user);
 
 // ---------- history.c ----------
 void History_Push(TerrainUndo *u);                // takes ownership

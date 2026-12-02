@@ -2,7 +2,9 @@
 //
 //   lbeditor                 start screen (recent projects, open, new)
 //   lbeditor <folder>        open that project straight away
+//   --play                   start Play mode once the project is open
 //   --screenshot <file.png>  save a picture of the window after a moment, then quit
+//   --screenshot-at <frames> how long that moment is (default 90 frames)
 #include "editor.h"
 #include "dock.h"
 #include "raygui.h"
@@ -22,9 +24,11 @@ Editor ed;
 
 static const char *start_folder;          // from the command line
 static const char *shot_file;             // --screenshot
+static int         shot_frame = 90;       // --screenshot-at
+static bool        play_on_open;          // --play
 static Config settings;
 static char   settings_path[PROJECT_PATH_MAX + 16];
-static int    panel_view, panel_tools, panel_terrain, panel_project, panel_log;
+static int    panel_view, panel_tools, panel_terrain, panel_project, panel_log, panel_game;
 
 // ---------- Settings (recent projects, panel layout) ----------
 
@@ -106,6 +110,7 @@ bool Editor_OpenProject(const char *folder) {
     ed.dirty = false;
     if (!load_project_terrain()) { Editor_CloseProject(); return false; }
     recent_add(ed.project.root);
+    Play_ProjectOpened();
     return true;
 }
 
@@ -116,10 +121,12 @@ bool Editor_CreateProject(const char *folder, const char *name) {
     ed.dirty = false;
     load_project_terrain();
     recent_add(ed.project.root);
+    Play_ProjectOpened();
     return true;
 }
 
 void Editor_CloseProject(void) {
+    Play_ProjectClosed();
     Editor_ReplaceTerrain(NULL);
     if (ed.has_project) Project_Close(&ed.project);
     ed.has_project = false;
@@ -175,7 +182,7 @@ static void draw_modal(void) {
 // ---------- Menu bar ----------
 
 typedef enum {
-    ACT_NONE, ACT_SAVE, ACT_CLOSE, ACT_QUIT, ACT_UNDO, ACT_REDO, ACT_FRAME, ACT_RESET_LAYOUT,
+    ACT_NONE, ACT_SAVE, ACT_CLOSE, ACT_QUIT, ACT_UNDO, ACT_REDO, ACT_FRAME, ACT_RESET_LAYOUT, ACT_PLAY,
     ACT_PANEL_0 = 100           // + panel number: show or hide it
 } Action;
 
@@ -187,7 +194,7 @@ static int  menu_count, open_menu = -1;
 
 static void menus_build(void) {
     menus[0] = (Menu){ "File", { { "Save", "Ctrl+S", ACT_SAVE }, { "Close project", "", ACT_CLOSE }, { "Quit", "Ctrl+Q", ACT_QUIT } }, 3, { 0, 0, 0, 0 } };
-    menus[1] = (Menu){ "Edit", { { "Undo", "Ctrl+Z", ACT_UNDO }, { "Redo", "Ctrl+Y", ACT_REDO } }, 2, { 0, 0, 0, 0 } };
+    menus[1] = (Menu){ "Edit", { { "Undo", "Ctrl+Z", ACT_UNDO }, { "Redo", "Ctrl+Y", ACT_REDO }, { "Play / Stop", "F5", ACT_PLAY } }, 3, { 0, 0, 0, 0 } };
     Menu v = { 0 };
     v.title = "View";
     v.items[v.count++] = (MenuItem){ "Frame terrain", "F", ACT_FRAME };
@@ -202,8 +209,9 @@ static void do_action(int a) {
     case ACT_SAVE:  Editor_Save(); break;
     case ACT_CLOSE: ask_or_run(PENDING_CLOSE); break;
     case ACT_QUIT:  ask_or_run(PENDING_QUIT); break;
-    case ACT_UNDO:  TerrainTool_ResetStroke(); History_Undo(); break;
-    case ACT_REDO:  TerrainTool_ResetStroke(); History_Redo(); break;
+    case ACT_UNDO:  if (!Play_IsPlaying()) { TerrainTool_ResetStroke(); History_Undo(); } break;
+    case ACT_REDO:  if (!Play_IsPlaying()) { TerrainTool_ResetStroke(); History_Redo(); } break;
+    case ACT_PLAY:  Play_Toggle(); break;
     case ACT_FRAME: if (ed.terrain) Viewport_FocusOn(Terrain_Center(ed.terrain)); break;
     default:
         if (a >= ACT_PANEL_0 && a < ACT_PANEL_0 + Dock_Count()) {
@@ -290,6 +298,7 @@ static void shortcuts(void) {
     bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     if (ctrl && IsKeyPressed(KEY_Q)) { do_action(ACT_QUIT); return; }
     if (!ed.has_project) return;
+    if (IsKeyPressed(KEY_F5)) do_action(ACT_PLAY);
     if (ctrl && IsKeyPressed(KEY_S)) do_action(ACT_SAVE);
     if (ctrl && IsKeyPressed(KEY_Z)) do_action(shift ? ACT_REDO : ACT_UNDO);
     if (ctrl && IsKeyPressed(KEY_Y)) do_action(ACT_REDO);
@@ -354,11 +363,12 @@ static void on_init(World *w) {
     panel_terrain = Dock_Add("terrain", "Terrain", DOCK_RIGHT, TerrainTool_TerrainPanel, NULL);
     panel_project = Dock_Add("project", "Project", DOCK_RIGHT, Panels_ProjectPanel, NULL);
     panel_log     = Dock_Add("log", "Log", DOCK_BOTTOM, Panels_LogPanel, NULL);
+    panel_game    = Dock_Add("game", "Game", DOCK_RIGHT, Play_Panel, NULL);
     Dock_LoadLayout(&settings);
     menus_build();
 
     snprintf(open_path, sizeof open_path, "%s", Config_Get(&settings, "recent0", ""));
-    if (start_folder) Editor_OpenProject(start_folder);
+    if (start_folder && Editor_OpenProject(start_folder) && play_on_open) Play_Toggle();
     Log_Info("%s ready", EDITOR_NAME);
 }
 
@@ -368,15 +378,19 @@ static void on_update(World *w, float dt) {
     GuiUnlock();
     menu_input();
     shortcuts();
-    if (open_menu >= 0 || modal_open()) GuiLock();
+    bool game_has_mouse = Play_IsPlaying() && IsCursorHidden();
+    if (open_menu >= 0 || modal_open() || game_has_mouse) GuiLock();
     if (ed.has_project) {
         Dock_Begin((Rectangle){ 0, MENU_H, (float)GetScreenWidth(), (float)(GetScreenHeight() - MENU_H - STATUS_H) });
         Viewport_Frame(ed.terrain);
         TerrainTool_Frame(ed.terrain, dt);
+        int vw, vh;
+        Viewport_Size(&vw, &vh);
+        Play_Frame(dt, vw, vh);
     }
     update_title();
     static int frames;
-    if (shot_file && ++frames == 90) { TakeScreenshot(shot_file); App_RequestQuit(); }
+    if (shot_file && ++frames == shot_frame) { TakeScreenshot(shot_file); App_RequestQuit(); }
 }
 
 static void on_draw(World *w) {
@@ -386,7 +400,7 @@ static void on_draw(World *w) {
     if (ed.has_project) {
         Dock_End();
         char status[200];
-        snprintf(status, sizeof status, "%s    %s%s", ed.dirty ? "Unsaved changes" : "All changes saved",
+        snprintf(status, sizeof status, "%s%s    %s%s", Play_IsPlaying() ? "PLAYING    " : "", ed.dirty ? "Unsaved changes" : "All changes saved",
                  History_CanUndo() ? "Ctrl+Z to undo" : "", History_CanRedo() ? "    Ctrl+Y to redo" : "");
         GuiStatusBar((Rectangle){ 0, (float)(GetScreenHeight() - STATUS_H), (float)GetScreenWidth(), STATUS_H }, status);
     } else {
@@ -408,6 +422,7 @@ static void on_shutdown(World *w) {
     (void)w;
     Dock_SaveLayout(&settings);
     Config_Save(&settings, settings_path, "Last Breath Editor settings");
+    Play_Shutdown();
     Editor_CloseProject();
     Viewport_Shutdown();
     Terrain_UnloadShared();
@@ -416,6 +431,8 @@ static void on_shutdown(World *w) {
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) shot_file = argv[++i];
+        else if (strcmp(argv[i], "--screenshot-at") == 0 && i + 1 < argc) shot_frame = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--play") == 0) play_on_open = true;
         else start_folder = argv[i];
     }
     SetConfigFlags(FLAG_MSAA_4X_HINT);

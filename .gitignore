@@ -8,3 +8,4 @@ dist/
 log.txt
 settings.cfg
 .editor/
+*.bak

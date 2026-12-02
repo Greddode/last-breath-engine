@@ -41,6 +41,11 @@ void Viewport_FocusOn(Vector3 target) {
     cam.target = target;
 }
 
+void Viewport_Size(int *w, int *h) {
+    *w = has_rect ? (int)rect.width : 1;
+    *h = has_rect ? (int)rect.height : 1;
+}
+
 bool    Viewport_Hovered(void) { return hovered; }
 bool    Viewport_Flying(void)  { return flying; }
 Vector3 Viewport_Eye(void)     { return cam.position; }
@@ -59,6 +64,15 @@ void Viewport_Panel(Rectangle content, void *user) {
     DrawTextureRec(rt.texture, (Rectangle){ 0, 0, (float)rt.texture.width, -(float)rt.texture.height },
                    (Vector2){ content.x, content.y }, WHITE);
 
+    // Play / Stop, top right
+    bool playing = Play_IsPlaying();
+    Rectangle pb = { content.x + content.width - 130, content.y + 8, 120, 30 };
+    if (GuiButton(pb, playing ? "Stop (F5)" : "Play (F5)")) Play_Toggle();
+    if (playing) {
+        DrawRectangleLinesEx(content, 3, (Color){ 230, 80, 70, 255 });
+        return;                                  // the game draws its own information
+    }
+
     char info[160];
     snprintf(info, sizeof info, "%d FPS   %d tiles   fly speed %.0f m/s", GetFPS(), Terrain_TilesDrawn(), speed);
     Ed_Text(info, content.x + 10, content.y + 8, (Color){ 20, 24, 30, 220 });
@@ -69,6 +83,11 @@ void Viewport_Panel(Rectangle content, void *user) {
 
 void Viewport_Frame(Terrain *t) {
     Vector2 m = GetMousePosition();
+    if (Play_IsPlaying()) {
+        hovered = false;
+        if (flying) { flying = false; panning = false; }
+        return;
+    }
     bool inside = has_rect && CheckCollisionPointRec(m, rect);
     hovered = inside && !Dock_Busy() && !GuiIsLocked();
     float dt = GetFrameTime();
@@ -125,6 +144,11 @@ void Viewport_Render(Terrain *t) {
     }
     rlSetClipPlanes(0.1, 6000.0);      // big terrains reach well past the default 1 km
     BeginTextureMode(rt);
+    if (Play_IsPlaying()) {
+        Play_Draw(w, h);
+        EndTextureMode();
+        return;
+    }
     ClearBackground(SKY);
     BeginMode3D(cam);
     if (t) {
