@@ -1,4 +1,5 @@
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS src/*.c)
+find_package(Threads REQUIRED)
 
 # The engine is built two ways from the same sources:
 #   engine         a static library: linked into a shipped game, one self-contained program
@@ -8,7 +9,7 @@ function(engine_target name kind)
     add_library(${name} ${kind} ${ENGINE_SOURCES})
     target_include_directories(${name} PUBLIC include)
     target_include_directories(${name} PUBLIC src/third_party/cjson)
-    target_link_libraries(${name} PUBLIC raylib)
+    target_link_libraries(${name} PUBLIC raylib Threads::Threads)   # jobs.c, thread.c
     if(WIN32)
         target_link_libraries(${name} PUBLIC ws2_32)
     else()
