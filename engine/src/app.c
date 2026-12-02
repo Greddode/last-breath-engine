@@ -1,5 +1,4 @@
 #include "engine/app.h"
-#include "engine/components.h"
 #include "engine/log.h"
 #include <raylib.h>
 
@@ -20,7 +19,6 @@ int App_Run(const AppConfig *cfg) {
         CloseWindow();
         return 1;
     }
-    World_RegisterComponent(world, COMP_TRANSFORM, sizeof(CTransform));
 
     if (cfg->on_init) cfg->on_init(world);
 
