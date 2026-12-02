@@ -12,6 +12,9 @@ typedef struct {
     void (*on_update)(World *w, float dt);
     void (*on_draw)(World *w);
     void (*on_shutdown)(World *w);
+    // The window's close button (or Alt+F4) was pressed. Return false to keep running, e.g.
+    // to ask about unsaved work first; NULL = always close. App_RequestQuit always quits.
+    bool (*on_close_requested)(World *w);
 } AppConfig;
 
 int  App_Run(const AppConfig *cfg);

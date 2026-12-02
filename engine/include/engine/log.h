@@ -10,4 +10,9 @@ void Log_Error(const char *fmt, ...);
 bool Log_OpenFile(const char *path);   // starts the file empty
 void Log_CloseFile(void);
 
+// Also send every message to 'fn' (an editor's log panel, say). NULL stops it. 'error' is
+// true for Log_Error. The text has no tag and no newline, and is only valid during the call.
+typedef void (*LogHook)(bool error, const char *text, void *user);
+void Log_SetHook(LogHook fn, void *user);
+
 #endif

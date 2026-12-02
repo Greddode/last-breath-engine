@@ -24,7 +24,10 @@ int App_Run(const AppConfig *cfg) {
 
     if (cfg->on_init) cfg->on_init(world);
 
-    while (!WindowShouldClose() && !quit_requested) {
+    while (!quit_requested) {
+        if (WindowShouldClose()) {
+            if (!cfg->on_close_requested || cfg->on_close_requested(world)) break;
+        }
         float dt = GetFrameTime();
         if (cfg->on_update) cfg->on_update(world, dt);
         World_Flush(world);
