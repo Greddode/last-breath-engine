@@ -20,7 +20,7 @@
 //   Terrain_Raycast       where a ray first meets the ground (mouse picking, line of sight)
 //   Terrain_ApplyBrush    raise, lower, smooth, flatten, roughen or paint a round area
 //   Terrain_BeginEdit/EndEdit   wrap a brush stroke; EndEdit returns an undo record
-//   Terrain_Save/Load     its own file, or a section inside any SaveFile
+//   Terrain_Save/Load     its own file (JSON + raw data), or a section inside any SaveFile
 //
 // Edits mark the tiles they touch; Terrain_Draw rebuilds those before drawing.
 // Everything except Terrain_Draw (and the mesh work it does) runs without a window, so a
@@ -129,9 +129,33 @@ void     Terrain_UnloadShared(void);        // the shader; call before CloseWind
 
 // ---------- Saving ----------
 
-// Sections "TRRN" (heights), "TSPL" (splat map) and "TLAY" (layer tints and tiling).
+// Inside any SaveFile: sections "TRRN" (heights), "TSPL" (splat map) and "TLAY" (layer
+// tints and tiling).
 bool     Terrain_Write(const Terrain *t, SaveFile *sf);
 Terrain *Terrain_Read(const SaveFile *sf);                  // NULL if missing or damaged
+
+// Its own file: Terrain_Save writes 'path' (e.g. "terrain/main.terrain") as a JSON
+// description, and the two big arrays as raw files next to it, named after the file without
+// its extension:
+//
+//   {
+//     "format": 2,
+//     "cells": 512,                       samples per side = cells + 1
+//     "spacing": 1,                       metres between samples
+//     "layers": [ { "tint": [96, 140, 70, 255], "tiling": 0.25 }, ... ],   layers 0..3
+//     "heights": "main.heights.raw",      file name, in the same folder as the JSON
+//     "heights_type": "f32le",
+//     "splat": "main.splat.raw",
+//     "splat_type": "rgba8"
+//   }
+//
+//   heights: (cells+1)^2 little-endian float32 heights, row by row (index = iz * n + ix).
+//   splat:   (cells+1)^2 samples of 4 bytes, layer 0..3 weights, same order.
+//
+// The raw files are written first and the JSON last, each through "<file>.tmp" and a rename.
+// Terrain_Load reads that JSON form (checking every size against the files), and also the
+// older binary form (a SaveFile holding the sections above), so old .terrain files still
+// open; the next Terrain_Save turns them into JSON.
 bool     Terrain_Save(const Terrain *t, const char *path);
 Terrain *Terrain_Load(const char *path);                    // NULL if missing or damaged
 
