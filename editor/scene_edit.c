@@ -17,6 +17,7 @@ void SceneEdit_Open(void) {
     SceneEdit_Close();
     ed.world = World_Create();
     ed.ids = Scene_Register(ed.world);
+    Play_ApplyGameTypes(ed.world);       // the game's types, so its components load and can be added
     const char *path = Project_Path(&ed.project, scene_rel());
     if (FileExists(path)) {
         if (Scene_Load(ed.world, path)) Log_Info("Loaded scene %s (%d entities)", scene_rel(), World_EntityCount(ed.world));

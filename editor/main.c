@@ -115,9 +115,9 @@ bool Editor_OpenProject(const char *folder) {
     ed.has_project = true;
     ed.dirty = false;
     if (!load_project_terrain()) { Editor_CloseProject(); return false; }
+    Play_ProjectOpened();                 // the game library first: its types are in the scene
     open_scene();
     recent_add(ed.project.root);
-    Play_ProjectOpened();
     return true;
 }
 
@@ -127,9 +127,9 @@ bool Editor_CreateProject(const char *folder, const char *name) {
     ed.has_project = true;
     ed.dirty = false;
     load_project_terrain();
+    Play_ProjectOpened();
     open_scene();
     recent_add(ed.project.root);
-    Play_ProjectOpened();
     return true;
 }
 

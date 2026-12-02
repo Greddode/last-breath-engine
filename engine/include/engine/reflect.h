@@ -102,6 +102,13 @@ const char *Reflect_KindName(FieldKind kind);
 
 bool             Reflect_Register(const TypeInfo *t);     // false if the name is taken by another
 const TypeInfo  *Reflect_Find(const char *name);
+// For types described in code that may be unloaded (a game library the editor reloads):
+// registers an engine-owned deep copy of t and returns it. Called again with the same
+// description it returns the same copy; with a changed one, a new copy that replaces the
+// old under that name (Reflect_Find returns the newest; old copies stay valid).
+const TypeInfo  *Reflect_Own(const TypeInfo *t);
+// Same name, size and fields (names, kinds, offsets, sizes): data can be kept as it is.
+bool             Reflect_SameLayout(const TypeInfo *a, const TypeInfo *b);
 int              Reflect_Count(void);
 const TypeInfo  *Reflect_At(int i);
 const FieldInfo *Reflect_FindField(const TypeInfo *t, const char *name);

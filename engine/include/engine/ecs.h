@@ -65,6 +65,13 @@ ComponentId      World_RegisterComponent(World *w, const TypeInfo *type);
 ComponentId      World_FindComponent(const World *w, const char *type_name);   // COMPONENT_NONE if not
 const TypeInfo  *World_ComponentType(const World *w, ComponentId id);
 int              World_ComponentTypeCount(const World *w);          // ids are 0 .. count-1
+// Gives a registered component type a new description (same name). With the same layout
+// only the description changes; otherwise every component's data is carried over field by
+// field (by name), new fields starting from the type's defaults. Entity fields keep their
+// values. Used when a game library is rebuilt with changed component structs.
+bool             World_RetypeComponent(World *w, ComponentId id, const TypeInfo *type);
+// Each component type whose name now has a newer description (Reflect_Own) is retyped.
+void             World_UpdateTypes(World *w);
 
 // ---------- Components ----------
 

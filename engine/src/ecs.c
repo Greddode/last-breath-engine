@@ -1,4 +1,5 @@
 #include "engine/ecs.h"
+#include "cJSON.h"
 #include "engine/jobs.h"
 #include "engine/log.h"
 #include <stdatomic.h>
@@ -293,6 +294,37 @@ ComponentId World_RegisterComponent(World *w, const TypeInfo *type) {
     Reflect_Register(type);                  // so the editor and bindings can find it by name
     w->pools[w->pool_count] = (Pool){ .type = type, .size = type->size ? type->size : 1 };
     return (ComponentId)w->pool_count++;
+}
+
+bool World_RetypeComponent(World *w, ComponentId id, const TypeInfo *type) {
+    Pool *p = pool_of(w, id);
+    if (!p || !type) return false;
+    if (p->type == type) return true;
+    if (Reflect_SameLayout(p->type, type)) { p->type = type; return true; }
+    // A new layout: each component goes through its fields by name (kept where the name
+    // and kind still match; new fields start from the defaults)
+    uint32_t size = type->size ? type->size : 1;
+    unsigned char *data = malloc((size_t)(p->cap ? p->cap : 1) * size);
+    if (!data) return false;
+    for (uint32_t i = 0; i < p->count; i++) {
+        void *dst = data + (size_t)i * size;
+        Reflect_SetDefaults(type, dst);
+        cJSON *json = Reflect_ToJSON(p->type, p->data + (size_t)i * p->size, NULL, NULL);
+        if (json) Reflect_FromJSON(type, dst, json, NULL, NULL);
+        cJSON_Delete(json);
+    }
+    free(p->data);
+    p->data = data;
+    p->size = size;
+    p->type = type;
+    return true;
+}
+
+void World_UpdateTypes(World *w) {
+    for (int i = 0; i < w->pool_count; i++) {
+        const TypeInfo *newest = Reflect_Find(w->pools[i].type->name);
+        if (newest && newest != w->pools[i].type) World_RetypeComponent(w, (ComponentId)i, newest);
+    }
 }
 
 const TypeInfo *World_ComponentType(const World *w, ComponentId id) {

@@ -112,6 +112,9 @@ static void load_module(void) {
     }
     mod_time = seen_time = GetFileModTime(path);
 
+    // The game's component types are copied into the engine first, so the old library
+    // can go; the edited scene (and a running game's world) take the new descriptions.
+    Game_ApplyTypes(fresh.api, ed.world);
     if (!mod_loaded) {
         mod = fresh;
         mod_loaded = true;
@@ -125,6 +128,7 @@ static void load_module(void) {
         Log_Info("Game reloaded; its state changed size, so play restarted");
         session_start();
     } else {
+        if (playing) Game_ApplyTypes(fresh.api, host.world);
         GameModule_Unload(&mod);         // the new code is already loaded: swap
         mod = fresh;
         if (playing && mod.api->reloaded) mod.api->reloaded(state, &host);
@@ -140,6 +144,11 @@ static void start_build(void) {
 }
 
 // ---------- Public ----------
+
+void Play_ApplyGameTypes(World *w) {
+    if (mod_loaded) Game_ApplyTypes(mod.api, w);
+    else if (w) World_UpdateTypes(w);
+}
 
 void Play_ProjectOpened(void) {
     Play_ProjectClosed();

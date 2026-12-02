@@ -161,6 +161,7 @@ static void use_world(const World *w) {
     if (!copy) return;
     World_Destroy(ed.world);
     ed.world = copy;
+    Play_ApplyGameTypes(ed.world);       // the copy may predate a rebuild of the game
     Selection_Validate();
 }
 

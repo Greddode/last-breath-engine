@@ -87,6 +87,7 @@ void Play_Toggle(void);
 void Play_Frame(float dt, int view_w, int view_h);   // builds, file watching, the game's update
 void Play_Draw(int view_w, int view_h);              // the game's frame (into the viewport)
 void Play_Panel(Rectangle content, void *user);
+void Play_ApplyGameTypes(World *w);                  // the game's component types into w
 
 // ---------- history.c ----------
 void History_Frame(void);                         // once per frame (tracks mouse presses)

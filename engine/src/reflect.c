@@ -43,6 +43,94 @@ bool Reflect_Register(const TypeInfo *t) {
     return true;
 }
 
+// ---------- Owned copies (types from code that can be unloaded) ----------
+
+static char *dup_str(const char *s) {
+    if (!s) return NULL;
+    size_t n = strlen(s) + 1;
+    char *d = malloc(n);
+    if (d) memcpy(d, s, n);
+    return d;
+}
+
+static bool same_text(const char *a, const char *b) {
+    return (!a && !b) || (a && b && strcmp(a, b) == 0);
+}
+
+static bool same_layout(const TypeInfo *a, const TypeInfo *b, int depth) {
+    if (a == b) return true;
+    if (!a || !b || depth > MAX_DEPTH) return false;
+    if (a->size != b->size || a->field_count != b->field_count || !same_text(a->name, b->name)) return false;
+    for (int i = 0; i < a->field_count; i++) {
+        const FieldInfo *x = &a->fields[i], *y = &b->fields[i];
+        if (x->kind != y->kind || x->offset != y->offset || x->size != y->size || x->count != y->count ||
+            !same_text(x->name, y->name) || x->enum_count != y->enum_count)
+            return false;
+        if (x->kind == FIELD_STRUCT && !same_layout(x->type, y->type, depth + 1)) return false;
+    }
+    return true;
+}
+
+bool Reflect_SameLayout(const TypeInfo *a, const TypeInfo *b) { return same_layout(a, b, 0); }
+
+static bool same_everything(const TypeInfo *a, const TypeInfo *b) {
+    if (!Reflect_SameLayout(a, b)) return false;
+    for (int i = 0; i < a->field_count; i++) {
+        const FieldInfo *x = &a->fields[i], *y = &b->fields[i];
+        if (x->flags != y->flags || x->min != y->min || x->max != y->max || x->step != y->step || !same_text(x->tooltip, y->tooltip))
+            return false;
+        for (int k = 0; k < x->enum_count; k++) if (!same_text(x->enum_names[k], y->enum_names[k])) return false;
+    }
+    if (!a->defaults != !b->defaults) return false;
+    return !a->defaults || memcmp(a->defaults, b->defaults, a->size) == 0;
+}
+
+
+static const TypeInfo *own_copy(const TypeInfo *t, int depth) {
+    if (depth > MAX_DEPTH) return NULL;
+    TypeInfo *c = calloc(1, sizeof *c);
+    FieldInfo *fields = t->field_count ? calloc((size_t)t->field_count, sizeof *fields) : NULL;
+    if (!c || (t->field_count && !fields)) { free(c); free(fields); return NULL; }
+    *c = *t;
+    c->name = dup_str(t->name);
+    for (int i = 0; i < t->field_count; i++) {
+        FieldInfo *f = &fields[i];
+        *f = t->fields[i];
+        f->name = dup_str(f->name);
+        f->tooltip = dup_str(f->tooltip);
+        if (f->enum_names && f->enum_count > 0) {
+            const char **names = calloc((size_t)f->enum_count, sizeof *names);
+            for (int k = 0; names && k < f->enum_count; k++) names[k] = dup_str(t->fields[i].enum_names[k]);
+            f->enum_names = names;
+        }
+        if (f->kind == FIELD_STRUCT && f->type) f->type = Reflect_Own(f->type);
+    }
+    c->fields = fields;
+    if (t->defaults) {
+        void *d = malloc(t->size ? t->size : 1);
+        if (d) memcpy(d, t->defaults, t->size);
+        c->defaults = d;
+    }
+    return c;
+}
+
+// Copies live until the program ends: worlds made before a reload still point at them.
+const TypeInfo *Reflect_Own(const TypeInfo *t) {
+    if (!t || !t->name) { Log_Error("Reflect_Own: a type with no name"); return NULL; }
+    if (!Reflect_Validate(t)) { Log_Error("Reflect_Own: '%s' not registered", t->name); return NULL; }
+    for (int i = 0; i < type_count; i++) {
+        if (strcmp(types[i]->name, t->name) != 0) continue;
+        if (types[i] == t || same_everything(types[i], t)) return types[i];
+        const TypeInfo *c = own_copy(t, 0);
+        if (c) types[i] = c;                     // the new description replaces the old one
+        return c;
+    }
+    if (type_count >= MAX_TYPES) { Log_Error("Reflect_Own: too many types (%d)", MAX_TYPES); return NULL; }
+    const TypeInfo *c = own_copy(t, 0);
+    if (c) types[type_count++] = c;
+    return c;
+}
+
 int Reflect_Count(void) { return type_count; }
 
 const TypeInfo *Reflect_At(int i) { return i >= 0 && i < type_count ? types[i] : NULL; }
