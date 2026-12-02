@@ -7,3 +7,4 @@ saves/
 dist/
 log.txt
 settings.cfg
+.editor/
